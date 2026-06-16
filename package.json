@@ -16,7 +16,7 @@
   "license": "MIT",
   "homepage": "https://github.com/sentrychris/ssh-client.git",
   "devDependencies": {
-    "vite": "^8.0.13",
+    "vite": "^8.0.16",
     "vite-plugin-static-copy": "^4.1.0"
   },
   "dependencies": {
