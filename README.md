@@ -16,29 +16,31 @@ A small and simple web-based SSH client. Built with [Paramiko](https://www.param
 
 wssh is designed to run on infrastructure **you control**. When you upload a
 private key it's parsed in memory and held only for the duration of the SSH
-session, it's never written to disk, never re-transmitted, and never logged. When
-the session closes, the key is released to the garbage collector.
+session, it's never written to disk, never re-transmitted, and never logged. The SSH worker releases its credential references after connecting.
 
 That said, you should treat any hosted instance the same way you'd treat any
 SSH gateway: anyone with shell on the box can dump process memory or modify
 the source. **Don't paste production keys into a wssh instance you don't
 operate yourself.** For sensitive use, deploy your own copy from this
-repository and make sure `'debug'` is set to `False` in `ssh.py`
-before exposing it to the network.
+repository behind HTTPS with `WSSH_DEBUG=0`.
+
+WSSH checks the server identity before authenticating. Enter the server's
+`SHA256:…` fingerprint from a trusted source, or leave the field blank to use
+the gateway account's `~/.ssh/known_hosts`.
 
 Read [./docs/deployment-guide.md](./docs/deployment-guide.md) if you want to host
 your own instance.
 
 ## Installation
 
-Requires Python >= 3.10. Uses the stdlib `venv` module and `pip`; no extra
-tooling needed.
+Requires Python 3.10 or newer and Node.js 20.19+ on the 20.x line or 22.12+.
 
 Clone the repository and create your venv:
 ```sh
-$ git clone https://github.com/sentrychris/ssh-client.git
-$ cd ssh-client
+$ git clone https://github.com/versyxdigital/wssh.git
+$ cd wssh
 $ python -m venv .venv
+$ . .venv/bin/activate
 ```
 
 Install Python dependencies:
@@ -48,7 +50,7 @@ $ pip install .
 
 Install NPM dependencies:
 ```sh
-$ npm install
+$ npm ci
 ```
 
 Build:
@@ -58,7 +60,7 @@ $ npm run build
 
 Run:
 ```sh
-$ python ssh.py --address=0.0.0.0 --port=4500
+$ python ssh.py --address=127.0.0.1 --port=4500
 ```
 
 ### Run on Windows
@@ -77,9 +79,12 @@ npm run build
 WSSH still uses a subprocess for each SSH session on Windows. The Linux
 deployment guide covers additional OS-level hardening for Linux deployments.
 
+Run the loopback integration tests with `python -m unittest discover -s tests`
+using the same virtual environment.
+
 ## Mock SSH
 
-There is a tiny mock SSH server for UI testing available at [`mock_sshd.py`](./mock_sshd.py). It listens on `127.0.0.1:2222`, accepts any username/password, and bridges each session to a real local `/bin/bash`.
+There is a tiny mock SSH server for UI testing available at [`mock_sshd.py`](./mock_sshd.py). It listens on `127.0.0.1:2222`, accepts any username/password, and bridges each session to a real local `/bin/bash`. The mock prints its host key fingerprint on startup.
 
 Run it:
 ```sh

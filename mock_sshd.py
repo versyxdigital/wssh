@@ -181,6 +181,7 @@ def main():
     server_sock.listen(5)
     print(f'[mock-sshd] listening on {HOST}:{PORT} '
           f'(any username/password accepted)')
+    print(f'[mock-sshd] SSH host fingerprint: {host_key.fingerprint}')
     try:
         while True:
             client_sock, client_addr = server_sock.accept()

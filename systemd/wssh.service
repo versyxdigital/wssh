@@ -1,6 +1,6 @@
 [Unit]
 Description=wssh - web-based SSH client
-Documentation=https://github.com/sentrychris/ssh-client
+Documentation=https://github.com/versyxdigital/wssh
 After=network.target
 
 [Service]

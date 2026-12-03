@@ -21,8 +21,8 @@ dependencies = [
 dev = []
 
 [project.urls]
-Homepage = "https://github.com/sentrychris/ssh-client"
-Repository = "https://github.com/sentrychris/ssh-client.git"
+Homepage = "https://github.com/versyxdigital/wssh"
+Repository = "https://github.com/versyxdigital/wssh.git"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]

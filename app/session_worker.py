@@ -12,7 +12,7 @@ Stdin (closed by parent after writing):
     With 'shared', one base64 line containing the duplicated Windows socket.
     Then a single JSON object:
         {"hostname": "...", "port": "22", "username": "...",
-         "password": "...", "privateKey": "..."}
+         "password": "...", "privateKey": "...", "hostKeyFingerprint": "SHA256:..."}
 
 Stdout (one line, then the worker switches to socket mode):
     {"status": "ok"}                          - SSH connected
@@ -31,42 +31,55 @@ Either side closing the socket ends the session and the subprocess exits.
 """
 
 import base64
-import hashlib
 import io
 import ipaddress
 import json
 import os
-import select
 import socket as socket_mod
 import sys
+import threading
+from contextlib import suppress
 
 import paramiko
 
 
-def _fingerprint(key):
-    """SHA256 host-key fingerprint matching ``ssh-keygen -lf`` output."""
-    digest = hashlib.sha256(key.asbytes()).digest()
-    return 'SHA256:' + base64.b64encode(digest).rstrip(b'=').decode('ascii')
+class _VerifyFingerprint(paramiko.MissingHostKeyPolicy):
+    """Verify a fingerprint supplied by the user before authenticating."""
+
+    def __init__(self, expected):
+        self.expected = expected
+
+    def missing_host_key(self, client, hostname, key):
+        if key.fingerprint != self.expected:
+            raise ValueError('The SSH host key does not match the expected fingerprint.')
 
 
-def _is_safe_target(hostname):
-    """SSRF check, mirrors the one in app.handlers.http."""
-
-    if os.environ.get('WSSH_ALLOW_PRIVATE_TARGETS', '').lower() in ('1', 'true', 'yes'):
-        return True
+def _open_target_socket(hostname, port):
+    # Connect using the same addresses that we validate.
+    allow_private = os.environ.get('WSSH_ALLOW_PRIVATE_TARGETS', '').lower() in ('1', 'true', 'yes')
     try:
-        infos = socket_mod.getaddrinfo(hostname, None, type=socket_mod.SOCK_STREAM)
-    except socket_mod.gaierror:
-        return False
-    for _, _, _, _, sockaddr in infos:
-        try:
+        addresses = socket_mod.getaddrinfo(hostname, port, type=socket_mod.SOCK_STREAM)
+    except (socket_mod.gaierror, UnicodeError) as e:
+        raise ValueError('Could not resolve the SSH hostname.') from e
+
+    if not allow_private:
+        for _, _, _, _, sockaddr in addresses:
             ip = ipaddress.ip_address(sockaddr[0])
-        except ValueError:
-            continue
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_multicast or ip.is_reserved or ip.is_unspecified):
-            return False
-    return True
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            if not ip.is_global or ip.is_multicast:
+                raise ValueError('Target host not allowed. An SSH target must have a public address.')
+
+    for family, kind, protocol, _, address in addresses:
+        sock = socket_mod.socket(family, kind, protocol)
+        try:
+            sock.settimeout(6)
+            sock.connect(address)
+            return sock
+        except OSError:
+            sock.close()
+
+    raise ValueError('Unable to connect to the SSH server.')
 
 
 def _parse_private_key(text, password):
@@ -90,106 +103,99 @@ def _reply(obj):
 
 
 def _validate_port(value):
-    try:
+    if isinstance(value, str):
+        value = value.strip()
+    if type(value) is int or isinstance(value, str) and value.isascii() and value.isdecimal():
         port = int(value)
-    except (ValueError, TypeError):
-        port = 0
-    if 0 < port < 65536:
-        return port
-    raise ValueError('Invalid port {}'.format(value))
+        if 0 < port < 65536:
+            return port
+    raise ValueError('Port must be a whole number between 1 and 65535.')
+
+
+def _text_field(body, name):
+    value = body.get(name, '')
+    if not isinstance(value, str):
+        raise ValueError(f'{name} must be text.')
+    return value
 
 
 def _connect(body):
-    """Returns (ssh_client, channel) or raises ValueError with a user-facing message."""
+    """Open and authenticate one verified SSH connection."""
 
-    hostname = body.get('hostname', '').strip()
+    hostname = _text_field(body, 'hostname').strip()
     port = _validate_port(body.get('port', 22))
-    username = body.get('username', '')
-    password = body.get('password', '')
+    username = _text_field(body, 'username')
+    password = _text_field(body, 'password')
+    fingerprint = _text_field(body, 'hostKeyFingerprint').strip()
     private_key_text = body.get('privateKey')
+    if private_key_text is not None and not isinstance(private_key_text, str):
+        raise ValueError('Private key must be text.')
 
-    if not hostname:
-        raise ValueError('Hostname is required.')
+    if not hostname or not username:
+        raise ValueError('Hostname and username are required.')
 
-    if not _is_safe_target(hostname):
-        raise ValueError('Target host not allowed (private, loopback, and '
-                         'link-local addresses are blocked).')
-
-    parsed_key = _parse_private_key(private_key_text, password) if private_key_text else None
-
+    key = _parse_private_key(private_key_text, password) if private_key_text else None
     ssh = paramiko.SSHClient()
-    ssh.load_system_host_keys()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    if fingerprint:
+        ssh.set_missing_host_key_policy(_VerifyFingerprint(fingerprint))
+    else:
+        ssh.load_system_host_keys()
 
+    sock = _open_target_socket(hostname, port)
     try:
-        ssh.connect(hostname, port, username, password, parsed_key, timeout=6)
-    except socket_mod.error:
-        raise ValueError('Unable to connect to {}:{}'.format(hostname, port))
-    except paramiko.AuthenticationException as e:
-        raise ValueError(str(e) or 'Authentication failed.')
+        ssh.connect(
+            hostname, port=port, username=username, password=None if key else password,
+            pkey=key, sock=sock, timeout=6, banner_timeout=6, auth_timeout=10,
+            channel_timeout=6, allow_agent=False, look_for_keys=False,
+        )
+        return ssh, ssh.invoke_shell(term='xterm-256color')
+    except BaseException:
+        ssh.close()
+        sock.close()
+        raise
 
-    channel = ssh.invoke_shell(term='xterm-256color')
-    channel.setblocking(False)
-    return ssh, channel
+
+def _forward_input(client_sock, channel):
+    try:
+        with client_sock.makefile('rb') as input_stream:
+            for line in input_stream:
+                try:
+                    message = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(message, dict):
+                    continue
+
+                data = message.get('data')
+                if isinstance(data, str):
+                    channel.sendall(data.encode('utf-8'))
+                elif 'resize' in message:
+                    try:
+                        width, height = map(int, message['resize'])
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if 0 < width <= 0xffffffff and 0 < height <= 0xffffffff:
+                        channel.resize_pty(width=width, height=height)
+    except (OSError, EOFError, UnicodeError, paramiko.SSHException):
+        pass
+    finally:
+        with suppress(EOFError, OSError, paramiko.SSHException):
+            channel.close()
 
 
 def _bridge(client_sock, channel):
-    """Pump bytes between the parent socket and the SSH channel until
-    either side closes."""
-
-    client_sock.setblocking(False)
-    in_buf = b''
-
-    while True:
-        try:
-            r, _, _ = select.select([client_sock, channel], [], [], 30)
-        except (OSError, ValueError):
-            break
-        if not r:
-            continue
-
-        if client_sock in r:
-            try:
-                chunk = client_sock.recv(4096)
-            except (BlockingIOError, OSError):
-                chunk = b''
-            if not chunk:
-                break
-            in_buf += chunk
-            while b'\n' in in_buf:
-                line, in_buf = in_buf.split(b'\n', 1)
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    msg = json.loads(line)
-                except (ValueError, TypeError):
-                    continue
-                if not isinstance(msg, dict):
-                    continue
-                if 'data' in msg and isinstance(msg['data'], str):
-                    try:
-                        channel.send(msg['data'])
-                    except OSError:
-                        return
-                elif 'resize' in msg:
-                    try:
-                        cols, rows = msg['resize']
-                        channel.resize_pty(width=int(cols), height=int(rows))
-                    except (OSError, IOError, TypeError, ValueError):
-                        pass
-
-        if channel in r:
-            try:
-                data = channel.recv(4096)
-            except (BlockingIOError, OSError):
-                continue
-            if not data:
-                break
-            try:
-                client_sock.sendall(data)
-            except (BrokenPipeError, OSError):
-                break
+    """Keep both directions flowing independently when either side is slow."""
+    input_thread = threading.Thread(target=_forward_input, args=(client_sock, channel), daemon=True)
+    input_thread.start()
+    try:
+        while data := channel.recv(4096):
+            client_sock.sendall(data)
+    except (OSError, EOFError, paramiko.SSHException):
+        pass
+    finally:
+        with suppress(OSError):
+            client_sock.shutdown(socket_mod.SHUT_RDWR)
+        input_thread.join(timeout=1)
 
 
 def _run_session(client_sock):
@@ -215,7 +221,7 @@ def _run_session(client_sock):
     # references (we don't want hostname to vanish with the password).
     hostname = body.get('hostname', '?')
     try:
-        host_fp = _fingerprint(ssh.get_transport().get_remote_server_key())
+        host_fp = ssh.get_transport().get_remote_server_key().fingerprint
     except Exception:  # noqa: BLE001
         host_fp = '<unavailable>'
 
@@ -227,10 +233,7 @@ def _run_session(client_sock):
 
     _reply({'status': 'ok'})
 
-    # Informational banner shown to the user. wssh doesn't verify host
-    # keys (AutoAddPolicy), so giving the user the fingerprint lets them
-    # mentally compare against what their admin told them. Dim styling
-    # via ANSI so it visually separates from the remote shell's output.
+    # Show the identity that was verified during the handshake.
     banner = '\r\n\x1b[2m[wssh] connected to {} ({})\x1b[0m\r\n\r\n'.format(
         hostname, host_fp).encode('utf-8')
     try:

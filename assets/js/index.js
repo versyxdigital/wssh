@@ -18,10 +18,7 @@ function connectionManager() {
         username: '',
         password: '',
         privateKey: null,
-    }
-
-    const toggleTerminalDisplay = () => {
-        document.querySelector('.terminal-wrapper').classList.toggle('is-hidden')
+        hostKeyFingerprint: '',
     }
 
     return {
@@ -34,65 +31,67 @@ function connectionManager() {
         },
 
         async initialize() {
+            if (this.state.loading) return
             this.setStatus('ok', 'Requesting new connection.', true)
 
-            const url = '/'
-            const method = 'POST'
-
-            // privateKey is a File set by the file input's @change handler,
-            // or null if no file was picked.
-            const pkFile = connection.privateKey
-
-            if (pkFile && pkFile.size > 16384) {
+            const { hostname, port, username, password, privateKey, hostKeyFingerprint } = this.connection
+            if (privateKey && privateKey.size > 16384) {
                 this.setStatus('error', 'Your key size exceeds the maximum limit.')
                 return
             }
 
-            // File objects don't survive JSON.stringify (no enumerable
-            // properties), so read the bytes as text and send as a string.
-            const privateKey = pkFile ? await pkFile.text() : null
-
-            const body = JSON.stringify({
-                hostname: connection.hostname,
-                port: connection.port,
-                username: connection.username,
-                password: connection.password,
-                privateKey,
-            })
-
             try {
-                const response = await fetch(url, {
+                const response = await fetch('/', {
                     mode: 'same-origin',
                     credentials: 'same-origin',
-                    method,
-                    body,
+                    method: 'POST',
+                    body: JSON.stringify({
+                        hostname, port, username, password, hostKeyFingerprint,
+                        privateKey: privateKey ? await privateKey.text() : null,
+                    }),
                     headers: {
                         'Content-Type': 'application/json',
                         'X-XSRFToken': getCookie('_xsrf') || '',
                     },
                 })
 
+                if (!response.ok) {
+                    const message = response.status === 403
+                        ? 'Reload the page before trying to connect again.'
+                        : `WSSH returned HTTP ${response.status}. Try connecting again.`
+                    this.setStatus('error', message)
+                    return
+                }
+
                 const worker = await response.json()
-                await this.connect(worker)
-            } catch (err) {
-                console.log(err)
+                if (!worker.id) {
+                    this.setStatus('error', worker.status || 'Could not start the SSH session.')
+                    return
+                }
+
+                this.connection.password = ''
+                this.connection.privateKey = null
+                this.$refs.privateKey.value = ''
+                this.connect(worker.id)
+            } catch {
+                this.setStatus('error', 'Could not start the connection. Try again.')
             }
         },
 
-        async connect(worker) {
-            if (!worker.id) {
-                this.setStatus('ok', worker.status)
-                return
-            }
+        showTerminal(visible) {
+            this.$refs.container.style.display = visible ? 'none' : ''
+            this.$refs.terminalWrapper.classList.toggle('is-hidden', !visible)
+        },
 
-            this.setStatus('ok', 'Starting websocket connection.')
+        connect(workerId) {
+            this.setStatus('ok', 'Opening the terminal.', true)
 
-            const wsUrl = window.location.href.replace('http', 'ws')
-            const join = (wsUrl[wsUrl.length - 1] === '/' ? '' : '/')
-            const url = wsUrl + join + 'ws?id=' + worker.id
-
+            const url = new URL('/ws', window.location.href)
+            url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+            url.searchParams.set('id', workerId)
             const websocket = new WebSocket(url)
             websocket.binaryType = 'arraybuffer'
+            let opened = false
 
             const xterm = new Terminal({
                 cursorBlink: true,
@@ -102,33 +101,33 @@ function connectionManager() {
                     background: '#09090b',
                     foreground: '#e4e4e7',
                     cursor: '#fafafa',
-                    cursorAccent: '#09090b',
                     selectionBackground: 'rgba(255, 255, 255, 0.18)',
                 },
             })
 
-            const xtermFitAddon = new FitAddon()
-            xterm.loadAddon(xtermFitAddon)
+            const fitAddon = new FitAddon()
+            xterm.loadAddon(fitAddon)
 
             const fit = () => {
-                try { xtermFitAddon.fit() } catch (e) { /* container not ready */ }
+                if (websocket.readyState === WebSocket.OPEN) {
+                    fitAddon.fit()
+                }
             }
-
             const resizeObserver = new ResizeObserver(fit)
 
             websocket.onopen = () => {
-                this.$refs.container.style.display = 'none'
-                toggleTerminalDisplay()
+                opened = true
+                this.showTerminal(true)
                 xterm.open(this.$refs.terminal)
-
-                requestAnimationFrame(() => {
-                    fit()
-                    resizeObserver.observe(this.$refs.terminal)
-                })
+                xterm.focus()
+                resizeObserver.observe(this.$refs.terminal)
+                requestAnimationFrame(fit)
             }
 
             xterm.onData((data) => {
-                websocket.send(JSON.stringify({ data }))
+                if (websocket.readyState === WebSocket.OPEN) {
+                    websocket.send(JSON.stringify({ data }))
+                }
             })
 
             xterm.onResize(({ cols, rows }) => {
@@ -143,16 +142,12 @@ function connectionManager() {
 
             websocket.onclose = (event) => {
                 resizeObserver.disconnect()
-                toggleTerminalDisplay()
+                this.showTerminal(false)
                 xterm.dispose()
-
-                this.$refs.container.style.display = ''
-                this.setStatus('ok', event.reason || 'Connection closed.')
-                this.clearStatusAfter(6000)
-            };
-
-            websocket.onerror = event => {
-                console.log(event)
+                const failed = !opened || !event.wasClean || event.code === 1008
+                this.setStatus(failed ? 'error' : 'ok',
+                    event.reason || (failed ? 'The terminal connection closed unexpectedly.' : 'Connection closed.'))
+                if (!failed) this.clearStatusAfter(6000)
             }
         },
 

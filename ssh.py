@@ -1,4 +1,5 @@
 import asyncio
+import ipaddress
 import logging
 import os
 import os.path
@@ -17,7 +18,7 @@ base_dir = os.path.dirname(__file__)
 
 
 # Define command-line options
-define('address', default='0.0.0.0', help='Listen address for the application')
+define('address', default='127.0.0.1', help='Listen address for the application')
 define('port', default=4500, help='Listen port for the application', type=int)
 
 
@@ -62,6 +63,16 @@ def _setup_audit_logger():
     log.addHandler(handler)
 
 
+def _trust_proxy_headers(address):
+    """Accept forwarded addresses and schemes on a loopback listener."""
+    if address.lower() == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
 async def run():
     """
     Starts the tornado application server and listens on the specified address and port.
@@ -73,26 +84,26 @@ async def run():
     _harden_process()
     _setup_audit_logger()
 
-    # Cookie secret must persist across restarts for XSRF tokens to remain
-    # valid; pin it in prod via WSSH_COOKIE_SECRET. Falling back to a fresh
-    # random one is fine for dev (it just invalidates open sessions on
-    # restart).
+    # Set WSSH_COOKIE_SECRET for a stable Tornado cookie signing key.
     cookie_secret = os.environ.get('WSSH_COOKIE_SECRET') or secrets.token_hex(32)
     if not os.environ.get('WSSH_COOKIE_SECRET'):
-        print('warning: WSSH_COOKIE_SECRET not set; using ephemeral secret '
-              '(XSRF tokens will not survive restart)', file=sys.stderr)
+        print('warning: WSSH_COOKIE_SECRET not set; using an ephemeral signing key',
+              file=sys.stderr)
 
     app = create_app({
         'template_path': os.path.join(base_dir, 'public'),
         'static_path': os.path.join(base_dir, 'public'),
         'cookie_secret': cookie_secret,
         'xsrf_cookies': True,
+        'websocket_ping_interval': 30,
         'debug': _env_bool('WSSH_DEBUG', False),
     })
 
-    # xheaders=True so Tornado picks up X-Forwarded-For / X-Real-IP from the
-    # Apache reverse proxy - without it, the audit log always says 127.0.0.1.
-    app.listen(options.port, options.address, xheaders=True)
+    app.listen(
+        options.port, options.address,
+        xheaders=_trust_proxy_headers(options.address),
+        max_body_size=128 * 1024,
+    )
 
     # Periodic sweep that closes idle / over-aged sessions. 30s cadence is
     # fine - the cap thresholds are minutes-to-hours, not seconds.

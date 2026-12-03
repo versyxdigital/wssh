@@ -8,7 +8,7 @@
     <meta name="author" content="sentrychris">
     <meta name="theme-color" content="#09090b">
     <link rel="canonical" href="https://wssh.app/">
-    <link rel="icon" type="image/svg+xml" href="../static/img/wssh-mark.svg">
+    <link rel="icon" type="image/svg+xml" href="/static/img/wssh-mark.svg">
 
     <!-- Open Graph -->
     <meta property="og:type" content="website">
@@ -32,7 +32,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    <link href="../static/css/main.min.css" rel="stylesheet" type="text/css"/>
+    <link href="/static/css/main.min.css" rel="stylesheet" type="text/css"/>
 </head>
 <body>
     <div id="app" x-data="connectionManager" class="app">
@@ -40,7 +40,7 @@
             <article class="card">
                 <header class="card__header">
                     <h1 class="card__title">
-                        <img src="../static/img/wssh-logo.svg" alt="wssh" class="card__logo" width="180" height="52">
+                        <img src="/static/img/wssh-logo.svg" alt="wssh" class="card__logo" width="180" height="52">
                     </h1>
                     <p class="card__description">connect to a remote shell.</p>
                 </header>
@@ -79,7 +79,7 @@
                                 x-model="connection.username">
                         </div>
                         <div class="field">
-                            <label for="Password" class="label">Password</label>
+                            <label for="Password" class="label">Password or key passphrase</label>
                             <input id="Password"
                                 class="input"
                                 type="password"
@@ -93,13 +93,28 @@
                                 class="input input--file"
                                 type="file"
                                 name="privatekey"
+                                x-ref="privateKey"
                                 @change="connection.privateKey = $event.target.files[0] || null">
                             <p class="field__hint">
                                 Key is processed in memory only. It is never stored or logged.
-                                <a href="https://github.com/sentrychris/wssh#trust--security" target="_blank" rel="noopener">Read about security</a>.
+                                <a href="https://github.com/versyxdigital/wssh#trust--security" target="_blank" rel="noopener">Read about security</a>.
+                            </p>
+                        </div>
+                        <div class="field">
+                            <label for="Host_Key_Fingerprint" class="label">SSH host key fingerprint</label>
+                            <input id="Host_Key_Fingerprint"
+                                class="input"
+                                type="text"
+                                placeholder="SHA256:…"
+                                autocomplete="off"
+                                x-model="connection.hostKeyFingerprint">
+                            <p class="field__hint">
+                                Use the server’s SHA256 fingerprint from a trusted source.
+                                Leave this blank when the gateway already trusts the host.
                             </p>
                         </div>
                         <div class="status"
+                             role="status"
                              x-show="state.message"
                              :class="state.status === 'error' ? 'status--error' : 'status--ok'"
                              x-text="state.message"
@@ -109,10 +124,6 @@
                             <span x-show="state.loading" class="button__spinner" aria-hidden="true"></span>
                             <span x-show="state.loading">Connecting</span>
                         </button>
-                        <p class="form__notice">
-                            wssh does not verify SSH host keys. The remote host's
-                            fingerprint is shown when the session opens.
-                        </p>
                     </form>
                 </div>
             </article>
@@ -125,10 +136,10 @@
             </a>
         </main>
 
-        <div class="terminal-wrapper is-hidden">
+        <div class="terminal-wrapper is-hidden" x-ref="terminalWrapper">
             <div id="terminal" x-ref="terminal"></div>
         </div>
     </div>
-    <script src="../static/js/main.min.js"></script>
+    <script src="/static/js/main.min.js"></script>
 </body>
 </html>

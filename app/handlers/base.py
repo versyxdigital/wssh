@@ -75,7 +75,6 @@ def recycle(worker):
 
     if worker.handler:
         return
-    workers.pop(worker.id, None)
     worker.close()
 
 
@@ -102,11 +101,7 @@ def reaper():
         duration = int(now - w.created_at)
         _audit.info('expire ip=%s worker=%s reason=%s duration_s=%d',
                     getattr(w, 'client_ip', '?'), wid, reason, duration)
-        workers.pop(wid, None)
-        try:
-            w.close()
-        except Exception:  # noqa: BLE001
-            pass
+        w.close()
 
 
 class BaseHandler(tornado.web.RequestHandler):

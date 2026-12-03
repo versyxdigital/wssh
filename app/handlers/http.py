@@ -17,11 +17,10 @@ audit = logging.getLogger('wssh.audit')
 
 
 class HttpHandler(BaseHandler):
-    """Spawns a per-session SSH subprocess and hands a SessionProxy
-    (``app.worker.Worker``) to the WebSocket handler."""
+    """Start a per-session SSH worker and register it for the browser to attach."""
 
 
-    async def _spawn_session(self, body_bytes):
+    async def _spawn_session(self, body_bytes, client_ip, browser_cookie):
         """Start the SSH subprocess with one end of a connected socket pair."""
         worker_id = uuid.uuid4().hex
         proxy_socket, worker_socket = socket_mod.socketpair()
@@ -59,7 +58,7 @@ class HttpHandler(BaseHandler):
                 raise ValueError(status.get('reason') or 'Session worker failed.')
 
             proxy_socket.setblocking(False)
-            return worker_id, proxy_socket, proc
+            return Worker(worker_id, proxy_socket, proc, client_ip, browser_cookie)
         except BaseException:
             proxy_socket.close()
             if proc is not None:
@@ -87,6 +86,9 @@ class HttpHandler(BaseHandler):
 
         body_bytes = self.request.body
         client_ip = self.request.remote_ip
+        browser_cookie = self.get_cookie('_xsrf')
+        if not browser_cookie:
+            raise tornado.web.HTTPError(403, reason='Reload the connection page and try again.')
 
         # Best-effort metadata extraction for the audit log only — never
         # touches the password or key. If JSON is malformed the audit
@@ -109,36 +111,38 @@ class HttpHandler(BaseHandler):
             body_bytes = None
             status = 'Concurrent connection limit reached ({} per IP).'.format(
                 MAX_SESSIONS_PER_IP)
-            audit.info('connect ip=%s target=%s user=%s auth=%s status=fail reason=%r',
+            audit.info('connect ip=%s target=%r user=%r auth=%s status=fail reason=%r',
                        client_ip, target, user, auth, status)
             self.write(dict(id=None, status=status))
             return
 
-        # Acquire the slot pre-spawn; release on failure. On success it's
-        # held by the Worker and released in its close().
+        # The POST owns this slot until the registered worker takes it over.
         ip_limiter.acquire(client_ip)
-
         worker_id = None
         status = None
         try:
-            worker_id, sock, proc = await self._spawn_session(body_bytes)
-        except Exception as e:  # noqa: BLE001
-            status = str(e)
-            ip_limiter.release(client_ip)
-        finally:
-            # Drop our reference to the credential-bearing body bytes.
-            body_bytes = None
-
-        if worker_id is not None:
-            worker = Worker(worker_id, sock, proc, target, client_ip)
-            workers[worker_id] = worker
+            worker = await asyncio.wait_for(
+                self._spawn_session(body_bytes, client_ip, browser_cookie), timeout=30,
+            )
+            workers[worker.id] = worker
             tornado.ioloop.IOLoop.current().call_later(3, recycle, worker)
+            worker_id = worker.id
+        except asyncio.TimeoutError:
+            status = 'The SSH connection timed out.'
+        except ValueError as e:
+            status = str(e) or 'Could not start the SSH session.'
+        except Exception:
+            audit.exception('Could not start an SSH session')
+            status = 'Could not start the SSH session.'
+        finally:
+            if worker_id is None:
+                ip_limiter.release(client_ip)
 
         if status:
-            audit.info('connect ip=%s target=%s user=%s auth=%s status=fail reason=%r',
+            audit.info('connect ip=%s target=%r user=%r auth=%s status=fail reason=%r',
                        client_ip, target, user, auth, status)
         else:
-            audit.info('connect ip=%s target=%s user=%s auth=%s status=ok worker=%s',
+            audit.info('connect ip=%s target=%r user=%r auth=%s status=ok worker=%s',
                        client_ip, target, user, auth, worker_id)
 
         self.write(dict(id=worker_id, status=status))

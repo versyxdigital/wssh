@@ -32,7 +32,7 @@ through `mod_proxy_http`. Tornado serves the built static bundle from
 - A domain (e.g. `wssh.app`) with an A/AAAA record pointing at the server.
 - root or sudo.
 - Python 3.10 or newer.
-- Node 18 or newer (for the Vite build).
+- Node.js 20.19+ on the 20.x line or 22.12+ (for the Vite build).
 
 Install the system packages:
 
@@ -69,13 +69,13 @@ log in interactively.
 ## 4. Deploy the application
 
 ```sh
-sudo git clone https://github.com/sentrychris/wssh.git /opt/wssh
+sudo git clone https://github.com/versyxdigital/wssh.git /opt/wssh
 cd /opt/wssh
 
 sudo python3 -m venv .venv
 sudo .venv/bin/pip install .
 
-sudo npm install
+sudo npm ci
 sudo npm run build
 
 sudo chown -R wssh:wssh /opt/wssh
@@ -106,8 +106,8 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 ```
 
 Save the output. It goes into the systemd unit as `WSSH_COOKIE_SECRET`.
-Without a stable secret, every restart invalidates issued XSRF tokens, so
-users mid-form would get a 403 after a redeploy.
+The secret provides Tornado's signing key for signed cookies. Active SSH
+sessions are held in memory and end on restart.
 
 ---
 
@@ -128,7 +128,7 @@ For reference, the unit:
 ```ini
 [Unit]
 Description=wssh - web-based SSH client
-Documentation=https://github.com/sentrychris/ssh-client
+Documentation=https://github.com/versyxdigital/wssh
 After=network.target
 
 [Service]
@@ -203,6 +203,7 @@ File: `/etc/apache2/sites-available/<domain>.conf`
 
     ProxyRequests Off
     ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "https"
 
     # WebSocket - must come BEFORE the catch-all
     ProxyPass        /ws ws://127.0.0.1:9001/ws
@@ -308,7 +309,7 @@ should show one line per attempt:
 cd /opt/wssh
 sudo -u wssh git pull
 sudo .venv/bin/pip install .
-sudo npm install
+sudo npm ci
 sudo npm run build
 sudo chown -R wssh:wssh /opt/wssh
 sudo systemctl restart wssh
@@ -321,7 +322,7 @@ sudo systemctl restart wssh
 | Variable | Default | Purpose |
 |---|---|---|
 | `WSSH_DEBUG` | `0` | If `1`, enables Tornado autoreload and emits Python tracebacks in HTTP responses. **Never enable in prod.** |
-| `WSSH_COOKIE_SECRET` | random per-restart | HMAC key for XSRF tokens and signed cookies. Set to a stable hex string in prod (32 bytes recommended). |
+| `WSSH_COOKIE_SECRET` | random per-restart | HMAC key for signed cookies. Set to a stable hex string in prod (32 bytes recommended). |
 | `WSSH_AUDIT_LOG` | stderr | Path to the rotating audit log. Leave unset to log to stderr (→ journald under systemd). |
 | `WSSH_ALLOWED_ORIGINS` | same-origin only | Comma-separated extra origins permitted to open the WebSocket. Same-origin is always allowed. |
 | `WSSH_ALLOW_PRIVATE_TARGETS` | `0` | If `1`, disables the SSRF check and allows SSH to RFC1918 / loopback / link-local. Use only for local dev with `mock_sshd.py`. |
@@ -335,9 +336,10 @@ sudo systemctl restart wssh
 
 | Threat | Mitigation |
 |---|---|
-| Cross-Site WebSocket Hijacking | `check_origin` allowlist (same-origin + `WSSH_ALLOWED_ORIGINS`) |
+| WebSocket session access | Check the full origin and require the same browser cookie that created the session. |
+| SSH host impersonation | Check the user's expected SHA256 fingerprint or the gateway's `known_hosts` before authenticating. |
 | CSRF on `POST /` | Tornado XSRF tokens; client sends `X-XSRFToken` header |
-| SSRF (cloud metadata, internal services) | Pre-connect resolver check rejects RFC1918 / loopback / link-local / multicast / reserved |
+| Connections to internal services | Only public unicast addresses are allowed by default. The worker connects directly to an address it validated. |
 | Information disclosure via tracebacks | `debug=False` |
 | Clickjacking | `X-Frame-Options: DENY` + CSP `frame-ancestors 'none'` |
 | MIME-sniff XSS | `X-Content-Type-Options: nosniff` |
@@ -349,7 +351,7 @@ sudo systemctl restart wssh
 | Crash dumps leaking key bytes on Unix | `RLIMIT_CORE = 0` |
 | One session's bug exposing another's credentials | Per-session subprocess isolation (each `app.session_worker` runs in its own address space) |
 | Runaway resource usage taking down the host | systemd `MemoryMax`/`MemoryHigh`/`CPUQuota`/`TasksMax`/`LimitNOFILE` |
-| Sessions held open indefinitely (resource hoarding) | Idle + max-age reaper (`WSSH_IDLE_TIMEOUT_S`, `WSSH_MAX_SESSION_S`); per-IP concurrency cap (`WSSH_MAX_SESSIONS_PER_IP`) |
+| Abandoned sessions | WebSocket heartbeat, idle and max-age limits, and a per-IP concurrency cap |
 | Kernel-level escalation primitives | `ProtectKernelTunables` / `ProtectKernelModules` / `ProtectControlGroups` / `LockPersonality` / `RestrictAddressFamilies` |
 | Untraceable activity | Audit log of every connect attempt (without credentials) |
 
@@ -376,6 +378,14 @@ Fix the offending line then:
 sudo systemctl daemon-reload
 sudo systemctl restart wssh
 ```
+
+### Browser says the SSH host key is unknown or changed
+
+Enter the expected SHA256 fingerprint obtained independently from the server
+administrator or from the server's public host key on a trusted console. When
+the fingerprint field is blank, WSSH uses the gateway user's
+`~/.ssh/known_hosts`. Configure HTTPS on the reverse proxy and keep its backend
+listener on loopback so WSSH can trust the forwarded request scheme.
 
 ### Browser shows "Authentication failed"
 
