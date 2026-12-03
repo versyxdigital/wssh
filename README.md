@@ -41,7 +41,7 @@ out of the saved entry. Clear this site's browser data to remove the entry.
 
 ## Installation
 
-Requires Python 3.10 or newer and Node.js 20.19+ on the 20.x line or 22.12+.
+Requires Python 3.10 or newer and Node.js 22.12+ on the 22.x line or 24 or newer.
 
 Clone the repository and create your venv:
 ```sh
@@ -96,11 +96,14 @@ There is a tiny mock SSH server for UI testing available at [`mock_sshd.py`](./m
 
 Run it:
 ```sh
-$ .venv/bin/python /tmp/mock_sshd.py
+$ .venv/bin/python mock_sshd.py
 ```
 
-Then connect from the web UI:
-- Hostname: 127.0.0.1
-- Port:     2222
--  Username: <anything>
-- Password: <anything>
+In another terminal, start a loopback-only WSSH instance for this Linux test:
+
+```sh
+WSSH_ALLOW_PRIVATE_TARGETS=1 .venv/bin/python ssh.py --address=127.0.0.1 --port=9001
+```
+
+Open `http://127.0.0.1:9001` and connect to `127.0.0.1` on port `2222`
+using test credentials and the SHA256 fingerprint printed by the mock.

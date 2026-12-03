@@ -9,15 +9,11 @@ This is targeted at Ubuntu 22.04 / Debian 12 but can be adjusted for other distr
 
 ## 1. Architecture
 
-```
-┌──────────┐  HTTPS   ┌──────────┐   HTTP+WS   ┌────────────┐
-│ Browser  │─────────▶│  Apache  │────────────▶│  Tornado   │
-│          │   :443   │  reverse │   :9001     │  (wssh)    │
-└──────────┘          │  proxy   │  127.0.0.1  │  ssh.py    │
-                      └──────────┘             └────────────┘
-                          │
-                       Let's
-                      Encrypt
+```mermaid
+flowchart LR
+    Browser["Browser"] -->|HTTPS on port 443| Apache["Apache reverse proxy"]
+    Apache -->|HTTP and WebSocket| WSSH["WSSH on Tornado at 127.0.0.1:9001"]
+    Certificate["Let's Encrypt"] -. TLS certificate .-> Apache
 ```
 
 Apache proxies everything to the Tornado app on
@@ -32,15 +28,16 @@ through `mod_proxy_http`. Tornado serves the built static bundle from
 - A domain (e.g. `wssh.app`) with an A/AAAA record pointing at the server.
 - root or sudo.
 - Python 3.10 or newer.
-- Node.js 20.19+ on the 20.x line or 22.12+ (for the Vite build).
+- Node.js 22.12+ on the 22.x line or 24 or newer (for the Vite build).
 
-Install the system packages:
+Install a supported Node.js release and ensure `node` and `npm` are on
+the administrative PATH used by the commands below. Install the remaining
+system packages:
 
 ```sh
 sudo apt update
 sudo apt install -y \
     python3 python3-venv python3-pip \
-    nodejs npm \
     apache2 libapache2-mod-evasive \
     certbot python3-certbot-apache \
     git
@@ -195,30 +192,14 @@ journalctl -u wssh -f
 
 ## 8. Apache vhost
 
-File: `/etc/apache2/sites-available/<domain>.conf`
+Create `/etc/apache2/sites-available/wssh.conf`. Replace `<domain>` with your
+hostname and start with this HTTP vhost for certificate issuance:
 
 ```apache
 <VirtualHost *:80>
     ServerName <domain>
-
-    ProxyRequests Off
-    ProxyPreserveHost On
-    RequestHeader set X-Forwarded-Proto "https"
-
-    # WebSocket - must come BEFORE the catch-all
-    ProxyPass        /ws ws://127.0.0.1:9001/ws
-    ProxyPassReverse /ws ws://127.0.0.1:9001/ws
-
-    # Everything else (HTML, CSS, JS, SVG, POST /)
-    ProxyPass        / http://127.0.0.1:9001/
-    ProxyPassReverse / http://127.0.0.1:9001/
 </VirtualHost>
 ```
-
-> The Tornado app already emits the security headers (HSTS, CSP,
-> X-Frame-Options, X-Content-Type-Options, Referrer-Policy,
-> Permissions-Policy) on every response, so you do not need to add them at
-> the Apache layer. Doing so would be harmless but redundant.
 
 Enable and reload:
 
@@ -232,13 +213,35 @@ sudo systemctl reload apache2
 
 ## 9. TLS certificate
 
-Issue a Let's Encrypt cert via certbot:
+Use Certbot to install the certificate and enable the HTTP-to-HTTPS redirect:
 
 ```sh
-sudo certbot --apache -d <domain>
+sudo certbot --apache --redirect -d <domain>
 ```
 
-Certbot will offer to write the redirect block automatically.
+Add the proxy directives inside the generated `<VirtualHost *:443>` block,
+alongside Certbot's certificate directives:
+
+```apache
+    ProxyRequests Off
+    ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "https"
+
+    # WebSocket - must come BEFORE the catch-all
+    ProxyPass        /ws ws://127.0.0.1:9001/ws
+    ProxyPassReverse /ws ws://127.0.0.1:9001/ws
+
+    # Everything else (HTML, CSS, JS, SVG, POST /)
+    ProxyPass        / http://127.0.0.1:9001/
+    ProxyPassReverse / http://127.0.0.1:9001/
+```
+
+Check the configuration and reload Apache:
+
+```sh
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+```
 
 Auto-renewal is installed by the certbot package; verify with:
 
@@ -255,11 +258,12 @@ File: `/etc/apache2/mods-available/evasive.conf`
 ```apache
 <IfModule mod_evasive20.c>
     DOSHashTableSize    3097
-    DOSPageCount        8         # max requests to same URI per interval
-    DOSSiteCount        50        # max requests to whole site per interval
-    DOSPageInterval     1         # interval (seconds)
+    # Per-URI and whole-site request thresholds, with intervals in seconds.
+    DOSPageCount        8
+    DOSSiteCount        50
+    DOSPageInterval     1
     DOSSiteInterval     1
-    DOSBlockingPeriod   300       # block IP for 5 minutes after threshold
+    DOSBlockingPeriod   300
     DOSLogDir           "/var/log/apache2/evasive"
 </IfModule>
 ```
@@ -272,8 +276,7 @@ sudo chown www-data:www-data /var/log/apache2/evasive
 sudo systemctl reload apache2
 ```
 
-This kills password-spraying through wssh: any IP that hammers `POST /`
-with bad credentials gets a 403 wall for 5 minutes.
+These settings throttle repeated requests from a single IP address.
 
 ---
 
@@ -281,11 +284,11 @@ with bad credentials gets a 403 wall for 5 minutes.
 
 ```sh
 # Security headers present
-curl -sI https://wssh.app/ | grep -iE \
+curl -fsS -D - -o /dev/null https://wssh.app/ | grep -iE \
     '(strict-transport|content-security|x-content|x-frame|referrer|permissions)'
 
 # XSRF cookie issued on the page load
-curl -sI https://wssh.app/ -c /tmp/c.txt -o /dev/null && grep _xsrf /tmp/c.txt
+curl -fsS -D - -o /dev/null https://wssh.app/ | grep -qi '^set-cookie: _xsrf=' && echo 'XSRF cookie issued'
 
 # Audit log shows attempts (after a failed login from the UI)
 sudo tail -f /var/log/wssh/audit.log
@@ -298,7 +301,7 @@ Then load `https://wssh.app/` in a browser, try connecting. The audit log
 should show one line per attempt:
 
 ```
-2026-05-16 12:34:56 [audit] connect ip=1.2.3.4 target=example.com:22 user=root auth=password status=ok worker=12345
+2026-05-16 12:34:56 [audit] connect ip=1.2.3.4 target='example.com:22' user='root' auth=password status=ok worker=12345
 ```
 
 ---
@@ -362,7 +365,7 @@ sudo systemctl restart wssh
 ### `systemctl status wssh` shows `status=226/NAMESPACE`
 
 systemd refused to set up the sandbox before the process started - namespace
-setup fails *before* Python runs, so `journalctl -u wssh` is empty. Run
+setup fails before Python starts. Look for service-manager errors in the journal. Run
 `journalctl -xeu wssh` to see the specific systemd-side error. Common causes
 when you've added sandbox flags to the unit:
 
@@ -381,24 +384,27 @@ sudo systemctl restart wssh
 
 ### Browser says the SSH host key is unknown or changed
 
-Enter the expected SHA256 fingerprint obtained independently from the server
-administrator or from the server's public host key on a trusted console. When
-the fingerprint field is blank, WSSH uses the gateway user's
-`~/.ssh/known_hosts`. Configure HTTPS on the reverse proxy and keep its backend
-listener on loopback so WSSH can trust the forwarded request scheme.
+Get the fingerprint from the SSH target or its administrator. For a server
+that presents an Ed25519 key, run the corresponding command on the target:
+
+```sh
+ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+```powershell
+ssh-keygen.exe -E sha256 -lf "$env:ProgramData\ssh\ssh_host_ed25519_key.pub"
+```
+
+Paste the full `SHA256:…` value into WSSH. When the field is blank, WSSH uses
+`~/.ssh/known_hosts` for the account running the gateway. The file needs an
+entry for the same hostname or IP and port entered in WSSH.
 
 ### Browser shows "Authentication failed"
 
-Generic `paramiko.AuthenticationException`. Most common cause: the **target**
-server has `PasswordAuthentication no` in `/etc/ssh/sshd_config` and you're
-trying password auth. Verify with:
-
-```sh
-ssh -o PubkeyAuthentication=no -o PasswordAuthentication=yes user@target
-```
-
-Either upload the private key via the form or enable password auth on the
-target.
+Try `ssh user@target` from a trusted SSH client to confirm which credentials
+the target accepts. If that login uses a key, select the corresponding private
+key in WSSH. The target's SSH settings determine which authentication methods
+are available.
 
 ### Browser console shows `403` on `POST /`
 
@@ -409,7 +415,7 @@ it and includes `X-XSRFToken` on the POST.
 ### Browser shows "Target host not allowed"
 
 SSRF protection rejected the destination. The hostname resolved to a
-private/loopback/link-local/multicast/reserved IP. For local dev with
+non-public or multicast IP, such as a loopback or Tailscale address. For local dev with
 `mock_sshd.py`, set `WSSH_ALLOW_PRIVATE_TARGETS=1`. **Don't set this in
 prod.**
 
