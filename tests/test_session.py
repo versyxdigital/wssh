@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import paramiko
-from tornado.httpclient import HTTPRequest
+from tornado.httpclient import HTTPClientError, HTTPRequest
 from tornado.testing import AsyncHTTPTestCase, gen_test
 from tornado.websocket import websocket_connect
 
@@ -69,6 +69,14 @@ class SessionTest(AsyncHTTPTestCase):
             'xsrf_cookies': True,
             'template_path': str(Path(__file__).resolve().parents[1] / 'views'),
         })
+
+    @gen_test(timeout=5)
+    async def test_websocket_checks_the_origin_scheme(self):
+        uri = self.get_url('/ws').replace('http://', 'ws://', 1)
+        origin = self.get_url('/').rstrip('/').replace('http://', 'https://', 1)
+        with self.assertRaises(HTTPClientError) as response:
+            await websocket_connect(HTTPRequest(uri, headers={'Origin': origin}))
+        self.assertEqual(response.exception.code, 403)
 
     async def browser_headers(self):
         page = await self.http_client.fetch(self.get_url('/'))

@@ -1,6 +1,7 @@
 import os
 from urllib.parse import urlsplit
 
+from tornado.web import HTTPError
 from tornado.websocket import WebSocketHandler
 
 from .base import workers
@@ -31,6 +32,12 @@ _ALLOWED_ORIGINS = {
 
 class WebsocketHandler(WebSocketHandler):
     worker = None
+
+    def prepare(self):
+        # Enforce WSSH's origin policy even when Tornado skips check_origin.
+        origin = self.request.headers.get('Origin', self.request.headers.get('Sec-WebSocket-Origin'))
+        if origin is not None and not self.check_origin(origin):
+            raise HTTPError(403, reason='Cross-origin WebSocket connection refused.')
 
     def check_origin(self, origin):
         supplied = _origin_key(origin)

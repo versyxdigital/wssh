@@ -13,8 +13,9 @@ authors = [
     { name = "Chris Rowles" },
 ]
 dependencies = [
-    "paramiko==5.0.0",
-    "tornado==6.5.5",
+    "paramiko==5.1.0",
+    "tornado==6.5.10; python_version < '3.11'",
+    "tornado==6.6.2; python_version >= '3.11'",
 ]
 
 [project.optional-dependencies]

@@ -16,12 +16,12 @@
   "license": "MIT",
   "homepage": "https://github.com/versyxdigital/wssh.git",
   "devDependencies": {
-    "vite": "^8.0.13",
-    "vite-plugin-static-copy": "^4.1.0"
+    "vite": "^8.4.1",
+    "vite-plugin-static-copy": "^4.1.1"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "alpinejs": "^3.15.12"
+    "alpinejs": "^3.17.6"
   }
 }
