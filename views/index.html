@@ -43,6 +43,17 @@
                         <img src="/static/img/wssh-logo.svg" alt="wssh" class="card__logo" width="180" height="52">
                     </h1>
                     <p class="card__description">connect to a remote shell.</p>
+                    <div class="field last-connection">
+                        <label class="label" for="last-connection">Last successful connection</label>
+                        <select id="last-connection" class="input" :disabled="!lastConnection || state.loading"
+                                @change="restoreLastConnection">
+                            <option value="" selected disabled
+                                    x-text="lastConnection ? 'Select saved connection' : 'No saved connection'"></option>
+                            <template x-if="lastConnection">
+                                <option value="last" x-text="`${lastConnection.username}@${lastConnection.hostname} · Port ${lastConnection.port}`"></option>
+                            </template>
+                        </select>
+                    </div>
                 </header>
                 <div class="card__body">
                     <form id="initialize" class="form" @submit.prevent="initialize">

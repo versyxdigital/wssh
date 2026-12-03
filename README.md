@@ -31,6 +31,14 @@ the gateway account's `~/.ssh/known_hosts`.
 Read [./docs/deployment-guide.md](./docs/deployment-guide.md) if you want to host
 your own instance.
 
+## Last successful connection
+
+After the first terminal output arrives, WSSH saves the hostname, port,
+username, password, and host key fingerprint for the most recent connection
+in this browser's local storage. Select it from the dropdown to fill the form.
+The password is stored as plaintext. Private keys and their passphrases stay
+out of the saved entry. Clear this site's browser data to remove the entry.
+
 ## Installation
 
 Requires Python 3.10 or newer and Node.js 20.19+ on the 20.x line or 22.12+.

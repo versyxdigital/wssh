@@ -163,6 +163,10 @@ body {
     color: var(--muted-foreground);
 }
 
+.last-connection {
+    margin-top: var(--space-4);
+}
+
 .card__body {
     padding: var(--space-5) var(--space-6) var(--space-6);
 }

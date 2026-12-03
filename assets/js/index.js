@@ -11,6 +11,21 @@ function getCookie(name) {
     return m ? decodeURIComponent(m[1]) : null
 }
 
+const LAST_CONNECTION_KEY = 'wssh:last-connection'
+const savedFields = ['hostname', 'port', 'username', 'password', 'hostKeyFingerprint']
+
+function loadLastConnection() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(LAST_CONNECTION_KEY))
+        if (saved && savedFields.every(field => typeof saved[field] === 'string')) {
+            return Object.fromEntries(savedFields.map(field => [field, saved[field]]))
+        }
+    } catch {
+        // The form remains usable if storage is blocked or corrupt.
+    }
+    return null
+}
+
 function connectionManager() {
     const connection = {
         hostname: '',
@@ -23,11 +38,28 @@ function connectionManager() {
 
     return {
         connection,
+        lastConnection: loadLastConnection(),
 
         state: {
             status: '',
             message: '',
             loading: null,
+        },
+
+        restoreLastConnection(event) {
+            if (!event.target.value || !this.lastConnection) return
+            Object.assign(this.connection, this.lastConnection, { privateKey: null })
+            this.$refs.privateKey.value = ''
+            event.target.value = ''
+        },
+
+        rememberConnection(details) {
+            this.lastConnection = details
+            try {
+                localStorage.setItem(LAST_CONNECTION_KEY, JSON.stringify(details))
+            } catch {
+                // The connection can still be reused until this page closes.
+            }
         },
 
         async initialize() {
@@ -72,7 +104,10 @@ function connectionManager() {
                 this.connection.password = ''
                 this.connection.privateKey = null
                 this.$refs.privateKey.value = ''
-                this.connect(worker.id)
+                this.connect(worker.id, {
+                    hostname, port, username, hostKeyFingerprint,
+                    password: privateKey ? '' : password,
+                })
             } catch {
                 this.setStatus('error', 'Could not start the connection. Try again.')
             }
@@ -83,7 +118,7 @@ function connectionManager() {
             this.$refs.terminalWrapper.classList.toggle('is-hidden', !visible)
         },
 
-        connect(workerId) {
+        connect(workerId, details) {
             this.setStatus('ok', 'Opening the terminal.', true)
 
             const url = new URL('/ws', window.location.href)
@@ -92,6 +127,7 @@ function connectionManager() {
             const websocket = new WebSocket(url)
             websocket.binaryType = 'arraybuffer'
             let opened = false
+            let saved = false
 
             const xterm = new Terminal({
                 cursorBlink: true,
@@ -137,6 +173,10 @@ function connectionManager() {
             })
 
             websocket.onmessage = (message) => {
+                if (!saved) {
+                    this.rememberConnection(details)
+                    saved = true
+                }
                 xterm.write(new Uint8Array(message.data))
             }
 
