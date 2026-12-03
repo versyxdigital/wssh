@@ -1,5 +1,3 @@
-import os
-import signal
 import socket as socket_mod
 import time
 
@@ -12,11 +10,11 @@ from .handlers.base import ip_limiter
 class Worker:
     """
     Bridges a WebSocket handler to a per-session SSH subprocess via an
-    abstract Unix domain socket. The subprocess (``app.session_worker``)
+    connected socket pair. The subprocess (``app.session_worker``)
     holds the SSH client and credentials; this main-process proxy only
     sees opaque bytes.
 
-    Wire protocol on the Unix socket:
+    Wire protocol on the socket:
       Outbound (this proxy → subprocess): line-delimited JSON envelopes
         identical to what the WebSocket client speaks ({"data":...} /
         {"resize":[cols, rows]}).
@@ -26,9 +24,9 @@ class Worker:
 
     def __init__(self, worker_id, sock, subprocess_obj, dest_addr, client_ip):
         self.id = worker_id
-        self.sock = sock                 # connected AF_UNIX socket (non-blocking)
+        self.sock = sock                 # connected socket (non-blocking)
         self.fd = sock.fileno()
-        self.subprocess = subprocess_obj # tornado.process.Subprocess; .proc is Popen
+        self.subprocess = subprocess_obj # asyncio.subprocess.Process
         self.dest_addr = dest_addr
         self.client_ip = client_ip       # held until close() so ip_limiter can release
         self.handler = None
@@ -157,21 +155,12 @@ class Worker:
                 pass
             self.sock = None
 
-        # Reap the subprocess. Closing the socket should make it exit on its
-        # own; SIGTERM ensures it does, and waitpid clears the zombie.
+        # Closing the socket ends the session. Terminate a worker still
+        # running and let asyncio reap it without blocking the IOLoop.
         if self.subprocess is not None:
-            popen = getattr(self.subprocess, 'proc', None)
-            if popen is not None and popen.poll() is None:
-                try:
-                    popen.terminate()
-                except (ProcessLookupError, OSError):
-                    pass
-            if popen is not None:
-                try:
-                    popen.wait(timeout=2)
-                except Exception:  # noqa: BLE001
-                    try:
-                        popen.kill()
-                    except (ProcessLookupError, OSError):
-                        pass
+            try:
+                if self.subprocess.returncode is None:
+                    self.subprocess.terminate()
+            except ProcessLookupError:
+                pass
             self.subprocess = None

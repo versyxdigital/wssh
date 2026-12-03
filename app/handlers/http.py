@@ -1,12 +1,12 @@
+import asyncio
+import base64
 import json
 import logging
-import os
 import socket as socket_mod
 import sys
 import uuid
 
 import tornado
-from tornado.process import Subprocess
 
 from ..worker import Worker
 from .base import (BaseHandler, MAX_SESSIONS_PER_IP, ip_limiter, recycle,
@@ -22,52 +22,53 @@ class HttpHandler(BaseHandler):
 
 
     async def _spawn_session(self, body_bytes):
-        """Spawn ``app.session_worker``, pipe the raw POST body to its
-        stdin, read back the status line, and connect to its abstract
-        Unix socket. Returns (worker_id, sock, subprocess) on success.
-        Raises ValueError with a user-facing message on failure."""
-
+        """Start the SSH subprocess with one end of a connected socket pair."""
         worker_id = uuid.uuid4().hex
-        abstract_name = 'wssh-' + worker_id
-        addr = b'\0' + abstract_name.encode('ascii')
-
-        proc = Subprocess(
-            [sys.executable, '-m', 'app.session_worker', abstract_name],
-            stdin=Subprocess.STREAM,
-            stdout=Subprocess.STREAM,
-            stderr=None,  # let it inherit so worker tracebacks reach journald
-        )
-
+        proxy_socket, worker_socket = socket_mod.socketpair()
+        proc = None
         try:
-            await proc.stdin.write(body_bytes)
-        finally:
-            proc.stdin.close()
+            with worker_socket:
+                on_windows = sys.platform == 'win32'
+                # POSIX passes the descriptor at launch. Windows needs the
+                # child's PID to duplicate its end of the socket.
+                socket_arg = 'shared' if on_windows else str(worker_socket.fileno())
+                socket_options = {} if on_windows else {'pass_fds': (worker_socket.fileno(),)}
+                proc = await asyncio.create_subprocess_exec(
+                    sys.executable, '-m', 'app.session_worker', socket_arg,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    **socket_options,
+                )
+                try:
+                    if on_windows:
+                        shared_socket = base64.b64encode(worker_socket.share(proc.pid))
+                        proc.stdin.write(shared_socket + b'\n')
+                    proc.stdin.write(body_bytes)
+                    await proc.stdin.drain()
+                finally:
+                    proc.stdin.close()
 
-        try:
-            status_line = await proc.stdout.read_until(b'\n')
-        except tornado.iostream.StreamClosedError:
-            raise ValueError('Session worker exited before reporting status.')
+            status_line = await proc.stdout.readline()
+            if not status_line:
+                raise ValueError('Session worker exited before reporting status.')
+            try:
+                status = json.loads(status_line)
+            except (ValueError, TypeError):
+                raise ValueError('Session worker returned invalid status.')
+            if status.get('status') != 'ok':
+                raise ValueError(status.get('reason') or 'Session worker failed.')
 
-        try:
-            status = json.loads(status_line)
-        except (ValueError, TypeError):
-            raise ValueError('Session worker returned invalid status.')
-
-        if status.get('status') != 'ok':
-            raise ValueError(status.get('reason') or 'Session worker failed.')
-
-        # Connect to the worker's listening socket. The worker's accept()
-        # has a 10s timeout; we connect immediately so this should never
-        # be slow.
-        sock = socket_mod.socket(socket_mod.AF_UNIX, socket_mod.SOCK_STREAM)
-        try:
-            sock.connect(addr)
-        except OSError as e:
-            sock.close()
-            raise ValueError('Could not attach to session worker: {}'.format(e))
-        sock.setblocking(False)
-
-        return worker_id, sock, proc
+            proxy_socket.setblocking(False)
+            return worker_id, proxy_socket, proc
+        except BaseException:
+            proxy_socket.close()
+            if proc is not None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+            raise
 
 
     def get(self):

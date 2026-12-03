@@ -2,7 +2,6 @@ import asyncio
 import logging
 import os
 import os.path
-import resource
 import secrets
 import sys
 from logging.handlers import RotatingFileHandler
@@ -31,6 +30,11 @@ def _harden_process():
        - disable core dumps so a crash can't write the SSH key to disk
        - skip anything that would need extra capabilities (mlockall etc.)
     """
+    if sys.platform == 'win32':
+        return
+
+    import resource
+
     try:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     except (ValueError, OSError):

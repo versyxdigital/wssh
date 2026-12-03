@@ -346,7 +346,7 @@ sudo systemctl restart wssh
 | Power-API abuse | `Permissions-Policy: camera=(), microphone=(), geolocation=()` |
 | Inline XSS / script injection | CSP locked to `'self'` (Alpine needs `'unsafe-eval'` for `x-*` expressions) |
 | Brute force / password spraying | `mod_evasive` blocks aggressive IPs for 5 min |
-| Crash dumps leaking key bytes | `RLIMIT_CORE = 0` |
+| Crash dumps leaking key bytes on Unix | `RLIMIT_CORE = 0` |
 | One session's bug exposing another's credentials | Per-session subprocess isolation (each `app.session_worker` runs in its own address space) |
 | Runaway resource usage taking down the host | systemd `MemoryMax`/`MemoryHigh`/`CPUQuota`/`TasksMax`/`LimitNOFILE` |
 | Sessions held open indefinitely (resource hoarding) | Idle + max-age reaper (`WSSH_IDLE_TIMEOUT_S`, `WSSH_MAX_SESSION_S`); per-IP concurrency cap (`WSSH_MAX_SESSIONS_PER_IP`) |

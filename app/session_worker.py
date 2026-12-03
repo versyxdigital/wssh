@@ -6,19 +6,19 @@ credentials beyond the brief window where it pipes the raw POST body
 through this process's stdin.
 
 CLI:
-    python -m app.session_worker <abstract_socket_name>
+    python -m app.session_worker <socket_fd|shared>
 
 Stdin (closed by parent after writing):
-    A single JSON object:
+    With 'shared', one base64 line containing the duplicated Windows socket.
+    Then a single JSON object:
         {"hostname": "...", "port": "22", "username": "...",
          "password": "...", "privateKey": "..."}
 
 Stdout (one line, then the worker switches to socket mode):
-    {"status": "ok"}                          - SSH connected, listening
+    {"status": "ok"}                          - SSH connected
     {"status": "error", "reason": "..."}     - failed; process exits non-zero
 
-After "ok", the worker accepts ONE connection on the abstract Unix socket
-``\\0<abstract_socket_name>`` and bridges bytes:
+After "ok", the worker bridges bytes over its end of the socket pair:
 
     Inbound  (main → worker), one JSON envelope per line:
         {"data":   "..."}                    - terminal stdin
@@ -134,7 +134,7 @@ def _connect(body):
 
 
 def _bridge(client_sock, channel):
-    """Pump bytes between the local Unix socket and the SSH channel until
+    """Pump bytes between the parent socket and the SSH channel until
     either side closes."""
 
     client_sock.setblocking(False)
@@ -192,14 +192,8 @@ def _bridge(client_sock, channel):
                 break
 
 
-def main():
-    if len(sys.argv) != 2:
-        _reply({'status': 'error', 'reason': 'usage: session_worker <abstract_name>'})
-        sys.exit(2)
-    abstract_name = sys.argv[1]
-    addr = b'\0' + abstract_name.encode('ascii')
-
-    raw = sys.stdin.read()
+def _run_session(client_sock):
+    raw = sys.stdin.buffer.read()
     try:
         body = json.loads(raw)
         if not isinstance(body, dict):
@@ -231,25 +225,7 @@ def main():
     body.clear()
     raw = None
 
-    server = socket_mod.socket(socket_mod.AF_UNIX, socket_mod.SOCK_STREAM)
-    try:
-        server.bind(addr)
-        server.listen(1)
-        server.settimeout(10)
-    except OSError as e:
-        _reply({'status': 'error', 'reason': 'socket bind failed: {}'.format(e)})
-        ssh.close()
-        sys.exit(1)
-
     _reply({'status': 'ok'})
-
-    try:
-        client_sock, _ = server.accept()
-    except socket_mod.timeout:
-        ssh.close()
-        sys.exit(1)
-    finally:
-        server.close()
 
     # Informational banner shown to the user. wssh doesn't verify host
     # keys (AutoAddPolicy), so giving the user the fingerprint lets them
@@ -266,10 +242,6 @@ def main():
         _bridge(client_sock, channel)
     finally:
         try:
-            client_sock.close()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
             channel.close()
         except Exception:  # noqa: BLE001
             pass
@@ -277,6 +249,26 @@ def main():
             ssh.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+def main():
+    if len(sys.argv) != 2:
+        _reply({'status': 'error', 'reason': 'usage: session_worker <socket_fd|shared>'})
+        sys.exit(2)
+
+    try:
+        socket_arg = sys.argv[1]
+        if socket_arg == 'shared':
+            shared_socket = base64.b64decode(sys.stdin.buffer.readline().strip(), validate=True)
+            client_sock = socket_mod.fromshare(shared_socket)
+        else:
+            client_sock = socket_mod.socket(fileno=int(socket_arg))
+    except (OSError, ValueError):
+        _reply({'status': 'error', 'reason': 'Could not attach to the parent socket.'})
+        sys.exit(1)
+
+    with client_sock:
+        _run_session(client_sock)
 
 
 if __name__ == '__main__':

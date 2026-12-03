@@ -61,6 +61,22 @@ Run:
 $ python ssh.py --address=0.0.0.0 --port=4500
 ```
 
+### Run on Windows
+
+In PowerShell, from the checkout, create a virtual environment, build the
+browser assets, and start WSSH on a loopback port that can be proxied over HTTPS:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+npm ci
+npm run build
+.\.venv\Scripts\python.exe ssh.py --address=127.0.0.1 --port=9001
+```
+
+WSSH still uses a subprocess for each SSH session on Windows. The Linux
+deployment guide covers additional OS-level hardening for Linux deployments.
+
 ## Mock SSH
 
 There is a tiny mock SSH server for UI testing available at [`mock_sshd.py`](./mock_sshd.py). It listens on `127.0.0.1:2222`, accepts any username/password, and bridges each session to a real local `/bin/bash`.

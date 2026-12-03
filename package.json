@@ -1,7 +1,7 @@
 {
   "name": "web-ssh-client",
   "version": "0.0.1",
-  "description": "A simple python web-based SSH client.",
+  "description": "A web-based SSH client.",
   "main": "index.js",
   "type": "module",
   "scripts": {
@@ -10,11 +10,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sentrychris/ssh-client.git"
+    "url": "git+https://github.com/versyxdigital/wssh.git"
   },
   "author": "Chris Rowles",
   "license": "MIT",
-  "homepage": "https://github.com/sentrychris/ssh-client.git",
+  "homepage": "https://github.com/versyxdigital/wssh.git",
   "devDependencies": {
     "vite": "^8.0.13",
     "vite-plugin-static-copy": "^4.1.0"
